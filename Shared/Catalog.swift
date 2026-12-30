@@ -29,6 +29,25 @@ struct Catalog: Codable, Equatable {
         clips = Array(clips.prefix(Engine.capacity))
     }
 
+    enum EditError: Error { case full, missing, duplicate, invalid }
+
+    mutating func upsert(_ item: Item, replacing: Bool) throws {
+        guard item.kind != .clip, (try? item.validatedBody()) != nil else { throw EditError.invalid }
+        if replacing {
+            guard let i = entries.firstIndex(where: { $0.id == item.id }) else { throw EditError.missing }
+            entries[i] = item
+        } else {
+            guard entries.count < Self.entryLimit else { throw EditError.full }
+            guard !entries.contains(where: { $0.id == item.id }) else { throw EditError.duplicate }
+            entries.insert(item, at: 0)
+        }
+    }
+
+    mutating func togglePin(_ id: String) throws {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { throw EditError.missing }
+        entries[i].pinned = entries[i].isPinned ? nil : true
+    }
+
     // Accept either a plain snippet dictionary or a list of named records.
     private struct Record: Decodable {
         var title: String?
@@ -39,13 +58,14 @@ struct Catalog: Codable, Equatable {
         var value: String?
         var text: String?
         var url: String?
+        var pinned: Bool?
 
         func item() throws -> Item {
             guard kind != .clip, let title = title ?? name ?? alias ?? shortcut,
                   !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let value = value ?? text ?? url else { throw Engine.Problem.invalidCatalog }
             return Item(id: UUID().uuidString, kind: kind ?? (url == nil ? .snippet : .link),
-                        title: title, alias: alias ?? shortcut ?? "", value: value)
+                        title: title, alias: alias ?? shortcut ?? "", value: value, pinned: pinned == true ? true : nil)
         }
     }
 
@@ -64,16 +84,22 @@ struct Catalog: Codable, Equatable {
             items = try records.map { try $0.item() }
         }
         guard !items.isEmpty else { throw Engine.Problem.invalidCatalog }
-        _ = try Engine(data: JSONEncoder().encode(items))
+        guard try JSONEncoder().encode(items).count <= byteLimit else { throw Engine.Problem.invalidCatalog }
+        for item in items { _ = try item.validatedBody() }
         return items
     }
 
     static func readLimited(_ file: URL, limit: Int) throws -> Data {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        let bytes = try handle.read(upToCount: limit + 1) ?? Data()
-        guard bytes.count <= limit else { throw Engine.Problem.invalidCatalog }
-        return bytes
+        var bytes = Data()
+        while bytes.count <= limit {
+            guard let part = try handle.read(upToCount: limit - bytes.count + 1), !part.isEmpty else {
+                return bytes
+            }
+            bytes.append(part)
+        }
+        throw Engine.Problem.invalidCatalog
     }
 
     static func storeURL() throws -> URL {
@@ -86,15 +112,17 @@ struct Catalog: Codable, Equatable {
     }
 
     static func snapshot(at url: URL) throws -> Data? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try readLimited(url, limit: byteLimit + 300_000)
+        do { return try readLimited(url, limit: byteLimit + 300_000) }
+        catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile { return nil }
     }
 
     static func decode(_ data: Data?) throws -> Catalog {
         guard let data else { return Catalog() }
         let catalog = try JSONDecoder().decode(Catalog.self, from: data)
         guard catalog.clips.count <= Engine.capacity, catalog.entries.count <= entryLimit,
-              catalog.entries.allSatisfy({ $0.kind != .clip }),
+              Set(catalog.entries.map(\.id)).count == catalog.entries.count,
+              Set(catalog.clips.map(\.id)).count == catalog.clips.count,
+              catalog.entries.allSatisfy({ $0.kind != .clip && !$0.id.hasPrefix("saved-") }),
               catalog.clips.allSatisfy({ Engine.validText($0.value) }) else {
             throw Engine.Problem.invalidCatalog
         }
@@ -102,6 +130,10 @@ struct Catalog: Codable, Equatable {
     }
 
     func write(to url: URL) throws {
+        guard clips.count <= Engine.capacity, entries.count <= Self.entryLimit,
+              try JSONEncoder().encode(entries).count <= Self.byteLimit else {
+            throw Engine.Problem.invalidCatalog
+        }
         let bytes = try JSONEncoder().encode(self)
         guard bytes.count <= Self.byteLimit + 300_000 else { throw Engine.Problem.invalidCatalog }
         var directory = url.deletingLastPathComponent()
