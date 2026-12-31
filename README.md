@@ -1,4 +1,10 @@
-# Keyline Keyboard
+# Keyline Keyboard (retired)
+
+Development moved to [Keyline](https://github.com/dpinney/keyline). The iPhone app now includes the keyboard, clipboard history and snippet library. Keyline for Mac uses the same library format.
+
+If you used the standalone keyboard, install Keyline on the same iPhone and check your snippets and pins in **Clipboard History → Keyboard** before removing the old app. Enable **Keyline** under **Settings → General → Keyboard → Keyboards**. Full Access can stay off.
+
+## Historical documentation
 
 Search your local snippets, links, file links and short-lived clips from an iPhone keyboard. Tap a result to insert its value at the cursor. Search keystrokes stay in Keyline. A file entry inserts a plain HTTPS address. Keyline never opens the file, uploads a document or changes sharing permissions.
 
